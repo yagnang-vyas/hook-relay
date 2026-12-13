@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import SwaggerParser from '@apidevtools/swagger-parser';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import addFormatsModule from 'ajv-formats';
@@ -20,7 +21,7 @@ import {
  * cannot drift from the behaviour.
  */
 
-const specPath = new URL('../../openapi.yaml', import.meta.url).pathname;
+const specPath = fileURLToPath(new URL('../../openapi.yaml', import.meta.url));
 type Spec = {
   paths: Record<
     string,

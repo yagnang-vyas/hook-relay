@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import SwaggerParser from '@apidevtools/swagger-parser';
 import type { Express } from 'express';
 import { parse } from 'yaml';
@@ -8,7 +9,7 @@ import { Metrics } from '../../src/metrics.js';
 import type { Db } from '../../src/prisma.js';
 import { captureLogger, testConfig } from '../helpers.js';
 
-const specPath = new URL('../../openapi.yaml', import.meta.url).pathname;
+const specPath = fileURLToPath(new URL('../../openapi.yaml', import.meta.url));
 const spec = parse(readFileSync(specPath, 'utf8')) as {
   openapi: string;
   paths: Record<
