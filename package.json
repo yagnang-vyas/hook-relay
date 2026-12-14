@@ -3,6 +3,25 @@
   "version": "0.1.0",
   "description": "Self-hosted webhook reliability service: verify, store, forward, retry, replay.",
   "license": "MIT",
+  "author": "Yagnang Vyas",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yagnang-vyas/hook-relay.git"
+  },
+  "homepage": "https://github.com/yagnang-vyas/hook-relay#readme",
+  "bugs": {
+    "url": "https://github.com/yagnang-vyas/hook-relay/issues"
+  },
+  "keywords": [
+    "webhooks",
+    "webhook-relay",
+    "self-hosted",
+    "hmac",
+    "retry",
+    "dead-letter-queue",
+    "postgresql",
+    "express"
+  ],
   "private": true,
   "type": "module",
   "engines": {
