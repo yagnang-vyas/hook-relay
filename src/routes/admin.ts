@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { RelayConfig } from '../config.js';
 import { AppError, badRequest, conflict, notFound } from '../errors.js';
 import type { Metrics } from '../metrics.js';
+import { FailureLimiter, clientKey } from '../rate-limit.js';
 import type { Db } from '../prisma.js';
 import { listDeadDeliveries, retryDeadDelivery } from '../store/deliveries.js';
 import {
@@ -19,6 +20,9 @@ export interface AdminDeps {
   db: Db;
   metrics: Metrics;
   adminApiKey: string;
+  authMaxFailures: number;
+  authWindowSeconds: number;
+  now?: () => number;
 }
 
 const UUID = z.uuid();
@@ -93,14 +97,43 @@ function bearerToken(req: Request): string | undefined {
   return match?.[1];
 }
 
-export function adminAuth(adminApiKey: string): RequestHandler {
+export interface AdminAuthOptions {
+  adminApiKey: string;
+  maxFailures: number;
+  windowSeconds: number;
+  metrics?: Metrics;
+  now?: () => number;
+}
+
+/**
+ * Bearer authentication that counts failures per client address. Once an address has used up its
+ * failures it gets 429 with `Retry-After` until the window ends, even with the correct key, so the
+ * limit cannot be probed. A success clears the address's count. The 401 never says why it failed.
+ */
+export function adminAuth(options: AdminAuthOptions): RequestHandler {
+  const limiter = new FailureLimiter({
+    maxFailures: options.maxFailures,
+    windowMs: options.windowSeconds * 1000,
+    ...(options.now !== undefined ? { now: options.now } : {}),
+  });
   return (req, res, next) => {
+    const client = clientKey(req.ip ?? 'unknown');
+    const retryAfter = limiter.retryAfterSeconds(client);
+    if (retryAfter > 0) {
+      options.metrics?.inc('admin_auth_throttled_total');
+      res.setHeader('Retry-After', String(retryAfter));
+      next(new AppError(429, 'too_many_attempts', 'Too many failed authentication attempts'));
+      return;
+    }
     const token = bearerToken(req);
-    if (token === undefined || !keysMatch(token, adminApiKey)) {
+    if (token === undefined || !keysMatch(token, options.adminApiKey)) {
+      limiter.recordFailure(client);
+      options.metrics?.inc('admin_auth_failures_total');
       res.setHeader('WWW-Authenticate', 'Bearer');
       next(new AppError(401, 'unauthorized', 'A valid admin API key is required'));
       return;
     }
+    limiter.reset(client);
     next();
   };
 }
@@ -108,7 +141,17 @@ export function adminAuth(adminApiKey: string): RequestHandler {
 export function adminRouter(deps: AdminDeps): Router {
   const router = Router();
 
-  router.use('/api', adminAuth(deps.adminApiKey), express.json({ limit: '100kb' }));
+  router.use(
+    '/api',
+    adminAuth({
+      adminApiKey: deps.adminApiKey,
+      maxFailures: deps.authMaxFailures,
+      windowSeconds: deps.authWindowSeconds,
+      metrics: deps.metrics,
+      ...(deps.now !== undefined ? { now: deps.now } : {}),
+    }),
+    express.json({ limit: '100kb' }),
+  );
 
   router.get('/api/events', async (req, res) => {
     const query = parse(listEventsQuery, req.query);

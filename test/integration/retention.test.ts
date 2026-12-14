@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { persistEvent } from '../../src/store/events.js';
 import { RetentionJob, purgeExpiredBodies } from '../../src/retention.js';
 import { captureLogger } from '../helpers.js';
 import { makeDue, seedEvent, setupTestDb, type TestDb } from './harness.js';
@@ -27,6 +28,34 @@ const settle = (eventId: string, status: 'delivered' | 'dead') =>
   ]);
 
 describe('purgeExpiredBodies', () => {
+  it('clears the replay key with the body so the same payload is accepted again', async () => {
+    const eventId = await seedEvent(t.db, { deliveryId: 'keyed' });
+    await t.pool.query(`UPDATE events SET replay_key = 'abc' WHERE id = $1`, [eventId]);
+    await age(eventId, 30);
+    await settle(eventId, 'delivered');
+    await purgeExpiredBodies(t.db, 14);
+    const row = await t.db.event.findUniqueOrThrow({ where: { id: eventId } });
+    expect(row).toMatchObject({ bodyPurged: true, replayKey: null });
+    const again = await persistEvent(t.db, {
+      sourceId: 'github',
+      deliveryId: 'keyed-2',
+      generatedId: false,
+      replayKey: 'abc',
+      headers: {},
+      contentType: null,
+      body: Buffer.from('{"seed":true}'),
+      targetIds: ['orders'],
+    });
+    expect(again.status).toBe('accepted');
+  });
+
+  it('keeps the replay key of events that are not purged', async () => {
+    const eventId = await seedEvent(t.db, { deliveryId: 'fresh' });
+    await t.pool.query(`UPDATE events SET replay_key = 'xyz' WHERE id = $1`, [eventId]);
+    await purgeExpiredBodies(t.db, 14);
+    expect((await t.db.event.findUniqueOrThrow({ where: { id: eventId } })).replayKey).toBe('xyz');
+  });
+
   it('deletes old bodies but keeps all metadata, deliveries and attempts', async () => {
     const eventId = await seedEvent(t.db, { body: 'OLD-PAYLOAD', deliveryId: 'old' });
     await t.db.attempt.create({

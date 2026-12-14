@@ -95,6 +95,19 @@ export function testConfig(options: TestConfigOptions = {}): Config {
           scheme: { type: 'hmac-sha256', header: 'X-Sig', format: 'hex' },
           targets: ['orders'],
         },
+        {
+          id: 'repeating',
+          secretEnv: 'T_GITHUB',
+          scheme: { type: 'hmac-sha256', header: 'X-Sig', format: 'hex' },
+          dedupeIdenticalPayloads: false,
+          targets: ['orders'],
+        },
+        {
+          id: 'ledger',
+          secretEnv: 'T_PAYMENTS',
+          scheme: { type: 'timestamped-hmac-sha256', header: 'X-Signature', toleranceSeconds: 300 },
+          targets: ['orders'],
+        },
       ],
       targets: [
         target('orders', options.ordersUrl ?? 'http://127.0.0.1:9/hook'),

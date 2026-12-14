@@ -114,6 +114,7 @@ export async function seedEvent(db: Db, options: SeedOptions = {}): Promise<stri
     sourceId: options.sourceId ?? 'github',
     deliveryId: options.deliveryId ?? `seed-${randomBytes(6).toString('hex')}`,
     generatedId: false,
+    replayKey: null,
     headers: {},
     contentType: options.contentType === undefined ? 'application/json' : options.contentType,
     body: Buffer.from(options.body ?? '{"seed":true}'),

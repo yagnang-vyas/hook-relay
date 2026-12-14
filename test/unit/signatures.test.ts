@@ -186,15 +186,20 @@ describe('secret rotation', () => {
 
 describe('timestamped-hmac-sha256', () => {
   it('accepts a valid, fresh signature', () => {
-    expect(verify(stripe, timestampedSignature(secret, body, NOW_S))).toEqual({ valid: true });
+    expect(verify(stripe, timestampedSignature(secret, body, NOW_S))).toEqual({
+      valid: true,
+      timestamp: NOW_S,
+    });
   });
 
   it('accepts timestamps at the edge of the tolerance, past and future', () => {
     expect(verify(stripe, timestampedSignature(secret, body, NOW_S - 300))).toEqual({
       valid: true,
+      timestamp: NOW_S - 300,
     });
     expect(verify(stripe, timestampedSignature(secret, body, NOW_S + 300))).toEqual({
       valid: true,
+      timestamp: NOW_S + 300,
     });
   });
 
@@ -229,22 +234,24 @@ describe('timestamped-hmac-sha256', () => {
 
   it('supports several v1 values and several secrets during rotation', () => {
     const header = timestampedSignature(['retiring-secret', 'next-secret'], body, NOW_S);
-    expect(verify(stripe, header, ['next-secret'])).toEqual({ valid: true });
-    expect(verify(stripe, header, ['retiring-secret'])).toEqual({ valid: true });
+    expect(verify(stripe, header, ['next-secret'])).toMatchObject({ valid: true });
+    expect(verify(stripe, header, ['retiring-secret'])).toMatchObject({ valid: true });
     expect(verify(stripe, header, ['unrelated'])).toMatchObject({ reason: 'signature_mismatch' });
     // Receiver rotated to a new secret while the sender still signs with the old one only.
     const oldOnly = timestampedSignature('retiring-secret', body, NOW_S);
-    expect(verify(stripe, oldOnly, ['next-secret', 'retiring-secret'])).toEqual({ valid: true });
+    expect(verify(stripe, oldOnly, ['next-secret', 'retiring-secret'])).toMatchObject({
+      valid: true,
+    });
   });
 
   it('ignores unknown keys such as other signature versions', () => {
     const good = timestampedSignature(secret, body, NOW_S);
-    expect(verify(stripe, `${good},v0=${'0'.repeat(64)}`)).toEqual({ valid: true });
+    expect(verify(stripe, `${good},v0=${'0'.repeat(64)}`)).toMatchObject({ valid: true });
   });
 
   it('tolerates whitespace around parts', () => {
     const good = timestampedSignature(secret, body, NOW_S).split(',').join(', ');
-    expect(verify(stripe, good)).toEqual({ valid: true });
+    expect(verify(stripe, good)).toMatchObject({ valid: true });
   });
 
   it('treats a missing header as missing', () => {
@@ -274,7 +281,9 @@ describe('timestamped-hmac-sha256', () => {
 
   it('honours a custom tolerance', () => {
     const tight: SchemeConfig = { ...stripe, toleranceSeconds: 5 };
-    expect(verify(tight, timestampedSignature(secret, body, NOW_S - 5))).toEqual({ valid: true });
+    expect(verify(tight, timestampedSignature(secret, body, NOW_S - 5))).toMatchObject({
+      valid: true,
+    });
     expect(verify(tight, timestampedSignature(secret, body, NOW_S - 6))).toMatchObject({
       reason: 'timestamp_out_of_tolerance',
     });
@@ -282,7 +291,9 @@ describe('timestamped-hmac-sha256', () => {
 
   it('signs "<t>.<raw body>" over bytes, including non-UTF-8 payloads', () => {
     const binary = Buffer.from([0xff, 0xfe, 0x00, 0x80, 0x7f]);
-    expect(verify(stripe, timestampedSignature(secret, binary, NOW_S), [secret], binary)).toEqual({
+    expect(
+      verify(stripe, timestampedSignature(secret, binary, NOW_S), [secret], binary),
+    ).toMatchObject({
       valid: true,
     });
   });
@@ -305,13 +316,15 @@ describe('parseTimestampedHeader', () => {
 describe('empty and large bodies', () => {
   it('verifies an empty body', () => {
     const empty = Buffer.alloc(0);
-    expect(verify(github, githubSignature(secret, empty), [secret], empty)).toEqual({
+    expect(verify(github, githubSignature(secret, empty), [secret], empty)).toMatchObject({
       valid: true,
     });
   });
 
   it('verifies a 1 MiB body', () => {
     const big = Buffer.alloc(1_048_576, 0x61);
-    expect(verify(github, githubSignature(secret, big), [secret], big)).toEqual({ valid: true });
+    expect(verify(github, githubSignature(secret, big), [secret], big)).toMatchObject({
+      valid: true,
+    });
   });
 });

@@ -265,6 +265,19 @@ describe('POST /api/events/:id/replay', () => {
     expect(ctx.metrics.get('replays_total')).toBe(2);
   });
 
+  it('ignores repeated targets in the request', async () => {
+    const eventId = await seedEvent(t.db, {
+      sourceId: 'payments',
+      targetIds: ['billing', 'orders'],
+    });
+    const res = await post(`/api/events/${eventId}/replay`).send({
+      targets: ['orders', 'orders', 'billing', 'orders'],
+    });
+    expect(res.status).toBe(201);
+    expect((res.body as { deliveries: unknown[] }).deliveries).toHaveLength(2);
+    expect(await t.db.delivery.count({ where: { eventId } })).toBe(4);
+  });
+
   it('replays to a chosen subset of targets', async () => {
     const eventId = await seedEvent(t.db, {
       sourceId: 'payments',

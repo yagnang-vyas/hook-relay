@@ -3,7 +3,9 @@ import { SHA256_BYTES, hmacSha256, matchesAny } from './hmac.js';
 export type FailureReason =
   'missing_header' | 'malformed_header' | 'signature_mismatch' | 'timestamp_out_of_tolerance';
 
-export type VerifyResult = { valid: true } | { valid: false; reason: FailureReason };
+/** `timestamp` is the signed Unix time that was verified; only timestamped schemes set it. */
+export type VerifyResult =
+  { valid: true; timestamp?: number } | { valid: false; reason: FailureReason };
 
 const VALID: VerifyResult = { valid: true };
 const invalid = (reason: FailureReason): VerifyResult => ({ valid: false, reason });
@@ -104,5 +106,5 @@ export function verifyTimestampedHmac(
   if (Math.abs(nowSeconds - parsed.timestamp) > toleranceSeconds) {
     return invalid('timestamp_out_of_tolerance');
   }
-  return VALID;
+  return { valid: true, timestamp: parsed.timestamp };
 }

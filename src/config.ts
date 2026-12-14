@@ -35,6 +35,7 @@ const sourceSchema = z.strictObject({
   secretEnv: z.string().regex(ENV_NAME, 'must be an environment variable name'),
   scheme: schemeSchema,
   deliveryIdHeader: headerName.optional(),
+  dedupeIdenticalPayloads: z.boolean().default(true),
   targets: z.array(identifier).min(1),
 });
 
@@ -72,6 +73,8 @@ export interface SourceConfig {
   secrets: Buffer[];
   scheme: SchemeConfig;
   deliveryIdHeader: string | undefined;
+  /** Reject a signed request whose body (and signed timestamp) was already accepted. */
+  dedupeIdenticalPayloads: boolean;
   targets: string[];
 }
 
@@ -97,6 +100,14 @@ export interface RelayConfig {
   retentionDays: number;
 }
 
+const MIN_SECRET_LENGTH = 16;
+const SECONDS_PER_DAY = 86_400;
+
+const trustProxy = z
+  .string()
+  .regex(/^(?:false|[0-9]|10)$/, 'must be "false" or a number of trusted proxy hops from 0 to 10')
+  .transform((v): false | number => (v === 'false' ? false : Number(v)));
+
 const booleanString = z.enum(['true', 'false']).transform((v) => v === 'true');
 
 const envSchema = z.object({
@@ -109,6 +120,9 @@ const envSchema = z.object({
   RELAY_SIGNING_SECRET: z.string().min(16, 'must be at least 16 characters'),
   PORT: z.coerce.number().int().min(0).max(65535).default(3000),
   HOST: z.string().min(1).default('0.0.0.0'),
+  TRUST_PROXY: trustProxy.default(false),
+  ADMIN_AUTH_MAX_FAILURES: z.coerce.number().int().min(1).max(1_000).default(10),
+  ADMIN_AUTH_WINDOW_SECONDS: z.coerce.number().int().min(1).max(86_400).default(60),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   WORKER_ENABLED: booleanString.default(true),
   WORKER_BATCH_SIZE: z.coerce.number().int().min(1).max(100).default(10),
@@ -127,6 +141,11 @@ export interface EnvConfig {
   relaySigningSecret: string;
   port: number;
   host: string;
+  /** Express `trust proxy` setting: false, or the number of trusted proxy hops. */
+  trustProxy: false | number;
+  /** Failed admin authentications per client address allowed within the window. */
+  adminAuthMaxFailures: number;
+  adminAuthWindowSeconds: number;
   logLevel: z.infer<typeof envSchema>['LOG_LEVEL'];
   workerEnabled: boolean;
   workerBatchSize: number;
@@ -164,6 +183,9 @@ export function parseEnv(env: Environment): EnvConfig {
     relaySigningSecret: e.RELAY_SIGNING_SECRET,
     port: e.PORT,
     host: e.HOST,
+    trustProxy: e.TRUST_PROXY,
+    adminAuthMaxFailures: e.ADMIN_AUTH_MAX_FAILURES,
+    adminAuthWindowSeconds: e.ADMIN_AUTH_WINDOW_SECONDS,
     logLevel: e.LOG_LEVEL,
     workerEnabled: e.WORKER_ENABLED,
     workerBatchSize: e.WORKER_BATCH_SIZE,
@@ -227,6 +249,19 @@ export function parseRelayConfig(
     if (secrets.length === 0) {
       problems.push(`source "${s.id}": environment variable ${s.secretEnv} is not set or is empty`);
     }
+    if (secrets.some((secret) => secret.length < MIN_SECRET_LENGTH)) {
+      problems.push(
+        `source "${s.id}": every secret in ${s.secretEnv} must be at least ${MIN_SECRET_LENGTH} characters`,
+      );
+    }
+    if (
+      s.scheme.type === 'timestamped-hmac-sha256' &&
+      file.retentionDays * SECONDS_PER_DAY < 2 * s.scheme.toleranceSeconds
+    ) {
+      problems.push(
+        `source "${s.id}": retentionDays (${file.retentionDays}) must cover twice toleranceSeconds (${s.scheme.toleranceSeconds}), otherwise the replay key could be purged while a signature is still valid`,
+      );
+    }
     for (const t of s.targets) {
       if (!targetIds.has(t)) problems.push(`source "${s.id}" references unknown target "${t}"`);
     }
@@ -238,6 +273,7 @@ export function parseRelayConfig(
       secrets,
       scheme: s.scheme,
       deliveryIdHeader: s.deliveryIdHeader,
+      dedupeIdenticalPayloads: s.dedupeIdenticalPayloads,
       targets: s.targets,
     });
   }

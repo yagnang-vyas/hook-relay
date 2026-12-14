@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { ConfigError, parseEnv, parseRelayConfig } from '../../src/config.js';
 
 const baseEnv = {
-  GITHUB_WEBHOOK_SECRET: 'gh-secret',
-  PAYMENTS_WEBHOOK_SECRET: 'old-secret, new-secret',
+  GITHUB_WEBHOOK_SECRET: 'gh-secret-0123456789',
+  PAYMENTS_WEBHOOK_SECRET: 'old-secret-0123456789, new-secret-0123456789',
 };
 
 function document(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -44,7 +44,7 @@ describe('parseRelayConfig', () => {
     expect(cfg.maxBodyBytes).toBe(1_048_576);
     expect(cfg.retentionDays).toBe(14);
     expect(cfg.network.allowHttp).toBe(false);
-    expect(cfg.sources.get('github')?.secrets).toEqual([Buffer.from('gh-secret')]);
+    expect(cfg.sources.get('github')?.secrets).toEqual([Buffer.from('gh-secret-0123456789')]);
   });
 
   it('supports comma-separated secrets for rotation', () => {
@@ -59,7 +59,10 @@ describe('parseRelayConfig', () => {
       ],
     });
     const cfg = parseRelayConfig(doc, baseEnv, 60);
-    expect(cfg.sources.get('payments')?.secrets.map(String)).toEqual(['old-secret', 'new-secret']);
+    expect(cfg.sources.get('payments')?.secrets.map(String)).toEqual([
+      'old-secret-0123456789',
+      'new-secret-0123456789',
+    ]);
     expect(cfg.sources.get('payments')?.scheme).toMatchObject({ toleranceSeconds: 300 });
   });
 
@@ -70,6 +73,96 @@ describe('parseRelayConfig', () => {
     expect(
       problems(() => parseRelayConfig(document(), { GITHUB_WEBHOOK_SECRET: ' , ' }, 60)),
     ).toContain('GITHUB_WEBHOOK_SECRET is not set or is empty');
+  });
+
+  it('rejects webhook secrets shorter than 16 characters without echoing them', () => {
+    const msg = problems(() =>
+      parseRelayConfig(document(), { GITHUB_WEBHOOK_SECRET: 'tooshort-secret' }, 60),
+    );
+    expect(msg).toContain(
+      'source "github": every secret in GITHUB_WEBHOOK_SECRET must be at least 16',
+    );
+    expect(msg).not.toContain('tooshort-secret');
+    expect(
+      problems(() =>
+        parseRelayConfig(document(), { GITHUB_WEBHOOK_SECRET: 'long-enough-secret-1,short' }, 60),
+      ),
+    ).toContain('at least 16 characters');
+  });
+
+  describe('retention versus signature tolerance', () => {
+    const timestamped = (toleranceSeconds: number, extra: Record<string, unknown> = {}) =>
+      document({
+        sources: [
+          {
+            id: 'payments',
+            secretEnv: 'GITHUB_WEBHOOK_SECRET',
+            scheme: { type: 'timestamped-hmac-sha256', header: 'X-Signature', toleranceSeconds },
+            targets: ['orders'],
+          },
+        ],
+        ...extra,
+      });
+
+    it('accepts retention of exactly twice the tolerance', () => {
+      expect(() =>
+        parseRelayConfig(timestamped(86_400, { retentionDays: 2 }), baseEnv, 60),
+      ).not.toThrow();
+    });
+
+    it('rejects retention one second short, naming the source and both values', () => {
+      const msg = problems(() =>
+        parseRelayConfig(timestamped(86_400, { retentionDays: 1 }), baseEnv, 60),
+      );
+      expect(msg).toContain('source "payments"');
+      expect(msg).toContain('retentionDays (1)');
+      expect(msg).toContain('toleranceSeconds (86400)');
+      expect(() =>
+        parseRelayConfig(timestamped(43_201, { retentionDays: 1 }), baseEnv, 60),
+      ).toThrow(ConfigError);
+      expect(() =>
+        parseRelayConfig(timestamped(43_200, { retentionDays: 1 }), baseEnv, 60),
+      ).not.toThrow();
+    });
+
+    it('does not apply to plain HMAC sources', () => {
+      expect(() => parseRelayConfig(document({ retentionDays: 1 }), baseEnv, 60)).not.toThrow();
+    });
+
+    it('accepts the default tolerance with the default retention', () => {
+      expect(() => parseRelayConfig(timestamped(300), baseEnv, 60)).not.toThrow();
+    });
+  });
+
+  describe('dedupeIdenticalPayloads', () => {
+    const source = (extra: Record<string, unknown> = {}) =>
+      document({
+        sources: [
+          {
+            id: 'plain',
+            secretEnv: 'GITHUB_WEBHOOK_SECRET',
+            scheme: { type: 'hmac-sha256', header: 'X-Sig', format: 'hex' },
+            targets: ['orders'],
+            ...extra,
+          },
+        ],
+      });
+
+    it('defaults to true and loads a plain source without a delivery ID header', () => {
+      const cfg = parseRelayConfig(source(), baseEnv, 60);
+      expect(cfg.sources.get('plain')?.dedupeIdenticalPayloads).toBe(true);
+    });
+
+    it('can be switched off per source', () => {
+      const cfg = parseRelayConfig(source({ dedupeIdenticalPayloads: false }), baseEnv, 60);
+      expect(cfg.sources.get('plain')?.dedupeIdenticalPayloads).toBe(false);
+    });
+
+    it.each(['yes', 'false', 0, null])('rejects the non-boolean value %j', (value) => {
+      expect(() =>
+        parseRelayConfig(source({ dedupeIdenticalPayloads: value }), baseEnv, 60),
+      ).toThrow(ConfigError);
+    });
   });
 
   it('fails on unknown target references', () => {

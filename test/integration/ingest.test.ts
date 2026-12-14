@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import request from 'supertest';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -131,18 +132,119 @@ describe('POST /hooks/:sourceId', () => {
     expect(event).toMatchObject({ bodySize: 0, generatedId: true });
   });
 
-  it('generates and flags a delivery ID when the header is absent', async () => {
-    const res = await postGithub('{}', null);
-    expect(res.status).toBe(202);
-    const event = await t.db.event.findFirstOrThrow();
-    expect(event.generatedId).toBe(true);
-    expect(event.deliveryId).toMatch(/^gen_[0-9a-f-]{36}$/);
+  it('rejects a signed request without the configured delivery ID header', async () => {
+    const accepted = await postGithub('{"n":1}', 'replay-1');
+    expect(accepted.status).toBe(202);
+    const replay = await postGithub('{"n":1}', null);
+    expect(replay.status).toBe(400);
+    expect((replay.body as { error: { code: string } }).error.code).toBe('missing_delivery_id');
+    expect(await t.db.event.count()).toBe(1);
   });
 
-  it('gives two requests without delivery IDs separate events', async () => {
-    await postGithub('{}', null).expect(202);
-    await postGithub('{}', null).expect(202);
+  it('rejects an empty delivery ID header the same way', async () => {
+    const res = await postGithub('{}', '  ');
+    expect(res.status).toBe(400);
+    expect((res.body as { error: { code: string } }).error.code).toBe('missing_delivery_id');
+  });
+
+  it('applies the same rule to timestamped schemes', async () => {
+    const body = '{"paid":true}';
+    const post = (id: string | null) => {
+      const req = request(ctx.app)
+        .post('/hooks/payments')
+        .set('X-Signature', timestampedSignature(TEST_SECRETS.paymentsNew, body, NOW_S));
+      if (id !== null) req.set('X-Event-Id', id);
+      return req.send(body);
+    };
+    await post('evt-1').expect(202);
+    const replay = await post(null);
+    expect(replay.status).toBe(400);
+    expect((replay.body as { error: { code: string } }).error.code).toBe('missing_delivery_id');
+    expect(await t.db.event.count()).toBe(1);
+  });
+
+  it('does not check the header before the signature', async () => {
+    const res = await request(ctx.app)
+      .post('/hooks/github')
+      .set('X-Hub-Signature-256', githubSignature('wrong-secret-0123456789', '{}'))
+      .send('{}');
+    expect(res.status).toBe(401);
+  });
+
+  it('deduplicates a replay whose unsigned delivery ID header was changed', async () => {
+    await postGithub('{"n":2}', 'original-id').expect(202);
+    const replay = await postGithub('{"n":2}', 'attacker-chosen-id');
+    expect(replay.status).toBe(200);
+    expect(replay.body).toEqual({ status: 'duplicate' });
+    expect(await t.db.event.count()).toBe(1);
+    expect(await t.db.delivery.count()).toBe(1);
+  });
+
+  it('accepts a different body with the same signature scheme and a new delivery ID', async () => {
+    await postGithub('{"n":3}', 'id-a').expect(202);
+    await postGithub('{"n":4}', 'id-b').expect(202);
     expect(await t.db.event.count()).toBe(2);
+  });
+
+  it('stores the SHA-256 of the body as the replay key for plain schemes', async () => {
+    await postGithub('{"n":5}', 'key-1').expect(202);
+    const event = await t.db.event.findFirstOrThrow();
+    expect(event.replayKey).toBe(createHash('sha256').update('{"n":5}').digest('hex'));
+  });
+
+  it('deduplicates a header-less timestamped replay inside the tolerance window', async () => {
+    const body = '{"ledger":1}';
+    const send = (ts: number) =>
+      request(ctx.app)
+        .post('/hooks/ledger')
+        .set('X-Signature', timestampedSignature(TEST_SECRETS.paymentsNew, body, ts))
+        .send(body);
+    await send(NOW_S).expect(202);
+    const replay = await send(NOW_S);
+    expect(replay.status).toBe(200);
+    expect(replay.body).toEqual({ status: 'duplicate' });
+    expect(await t.db.event.count()).toBe(1);
+    const event = await t.db.event.findFirstOrThrow();
+    expect(event).toMatchObject({ generatedId: true });
+    expect(event.replayKey).toBe(createHash('sha256').update(`${NOW_S}.${body}`).digest('hex'));
+  });
+
+  it('treats a freshly signed identical body at a new timestamp as a new event', async () => {
+    const body = '{"ledger":2}';
+    const send = (ts: number) =>
+      request(ctx.app)
+        .post('/hooks/ledger')
+        .set('X-Signature', timestampedSignature(TEST_SECRETS.paymentsNew, body, ts))
+        .send(body);
+    await send(NOW_S).expect(202);
+    await send(NOW_S + 1).expect(202);
+    expect(await t.db.event.count()).toBe(2);
+  });
+
+  it('gives a source without a delivery ID header a generated ID and still deduplicates', async () => {
+    const send = () =>
+      request(ctx.app)
+        .post('/hooks/plain')
+        .set('X-Sig', hmacHex(TEST_SECRETS.github, '{}'))
+        .send('{}');
+    await send().expect(202);
+    expect((await send()).status).toBe(200);
+    const events = await t.db.event.findMany();
+    expect(events).toHaveLength(1);
+    expect(events[0]?.deliveryId).toMatch(/^gen_[0-9a-f-]{36}$/);
+  });
+
+  it('accepts identical bodies when dedupeIdenticalPayloads is false and stores no key', async () => {
+    const send = () =>
+      request(ctx.app)
+        .post('/hooks/repeating')
+        .set('X-Sig', hmacHex(TEST_SECRETS.github, '{"hb":1}'))
+        .send('{"hb":1}');
+    await send().expect(202);
+    await send().expect(202);
+    const events = await t.db.event.findMany();
+    expect(events).toHaveLength(2);
+    expect(events.every((e) => e.replayKey === null)).toBe(true);
   });
 
   it('rejects a malformed delivery ID after verifying the signature', async () => {

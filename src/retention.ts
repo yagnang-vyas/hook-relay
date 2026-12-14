@@ -6,7 +6,8 @@ export const RETENTION_INTERVAL_MS = 60 * 60 * 1000;
 const DEFAULT_BATCH_SIZE = 500;
 
 /**
- * Deletes the stored bodies of events older than `retentionDays`, keeping all metadata. Events
+ * Deletes the stored bodies of events older than `retentionDays`, keeping all metadata except the
+ * replay key, which is cleared so the same signed payload is accepted again after retention. Events
  * that still have undelivered work are left alone so retention can never turn a pending delivery
  * into a failure. Works in batches and skips rows locked by other transactions, so it is safe to
  * run concurrently with ingestion, replay and other instances. Returns the number purged.
@@ -31,7 +32,7 @@ export async function purgeExpiredBodies(
         LIMIT ${batchSize}
         FOR UPDATE SKIP LOCKED
       )
-      UPDATE events SET body = NULL, body_purged = true
+      UPDATE events SET body = NULL, body_purged = true, replay_key = NULL
       FROM batch WHERE events.id = batch.id
     `);
     total += purged;

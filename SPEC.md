@@ -58,7 +58,8 @@ justification. The most conservative reading was taken in each case.
 
 - Configuration is validated with strict zod schemas: unknown keys are errors, so typos fail startup
   instead of being silently ignored. All problems are reported together.
-- `ADMIN_API_KEY` and `RELAY_SIGNING_SECRET` must be at least 16 characters.
+- `ADMIN_API_KEY`, `RELAY_SIGNING_SECRET` and every webhook source secret must be at least 16
+  characters.
 - A target's `timeoutMs` must be at least 5 seconds shorter than `LEASE_SECONDS`, otherwise a healthy
   in-flight request could outlive its lease and be delivered twice. Startup fails if it is not.
 - `network.allowPrivateTargets` entries are matched case-insensitively against the target hostname
@@ -95,9 +96,21 @@ justification. The most conservative reading was taken in each case.
   `SELECT`, so concurrent duplicates cannot both win. A duplicate leaves no rows behind because the
   event insert fails before any delivery is created.
 - **Delivery IDs.** Accepted after signature verification only if they are 1-255 printable ASCII
-  characters without spaces; anything else is a 400 (`invalid_delivery_id`). A missing or blank
-  header causes a generated ID (`gen_<uuid>`) and `generated_id = true`; such events can never be
-  deduplicated, which is documented behaviour.
+  characters without spaces; anything else is a 400 (`invalid_delivery_id`). If the source
+  configures `deliveryIdHeader`, a missing or blank header is a 400 (`missing_delivery_id`) for every
+  scheme. A source without it gets a generated ID (`gen_<uuid>`, `generated_id = true`).
+- **Replay protection.** The delivery-ID header is not signed, so deduplication on it alone can be
+  bypassed. `events.replay_key` holds the hex SHA-256 of the signed material: the raw body for plain
+  HMAC, `"<verified timestamp>." + raw body` for timestamped schemes (`verifySignature` returns the
+  timestamp it verified). `UNIQUE (source_id, replay_key)` makes a replay a `P2002`, which
+  `persistEvent` reports as `duplicate` exactly like the delivery-ID constraint. A source with
+  `dedupeIdenticalPayloads: false` stores NULL, which Postgres treats as distinct. The retention job
+  sets `replay_key = NULL` in the same update that purges the body, so the protection window for
+  plain schemes equals `retentionDays`; for timestamped schemes the signed tolerance bounds replay
+  independently. Config load rejects `retentionDays * 86400 < 2 * toleranceSeconds` for any timestamped source (a
+  future-dated signed timestamp stays valid until about now + 2x tolerance), so a key is never purged
+  while its signature is still acceptable. Accepted trade-off: legitimately identical bodies from one source are deduplicated
+  unless the source opts out.
 - **Stored headers** are an allow-list (content type, user agent, a few provider event headers, and
   the source's configured delivery ID header). The signature header and credentials are never stored.
 - **Content-Encoding.** Compressed request bodies are rejected with 415. Providers sign the bytes
@@ -163,6 +176,16 @@ justification. The most conservative reading was taken in each case.
   observable. Authentication runs before routing, so unauthenticated callers cannot probe which
   `/api` paths exist. `GET /healthz`, `GET /readyz` and `POST /hooks/:sourceId` are the only
   unauthenticated routes.
+- **Brute-force limit.** `src/rate-limit.ts` keeps a fixed-window count of failed authentications per
+  `req.ip` (`ADMIN_AUTH_MAX_FAILURES` per `ADMIN_AUTH_WINDOW_SECONDS`, default 10 per 60 s). A blocked
+  address gets `429 too_many_attempts` with `Retry-After`, even with the right key; success clears
+  the count. State is in memory, capped at 10,000 addresses (expired first, then the oldest
+  unblocked entries; blocked entries are never evicted, and when all are blocked new keys are not
+  tracked) and per process. `TRUST_PROXY` (`false` by default, or a hop count 0-10 equal to the
+  number of trusted proxies; `true` is rejected because it trusts the spoofable leftmost
+  `X-Forwarded-For`) sets Express `trust proxy`; IPv6 clients are keyed by /64. With `TRUST_PROXY`
+  unset behind a proxy all clients share one key, so anyone can trigger the lockout for one window;
+  this is an accepted limitation.
 - **Pagination.** Keyset on the UUID v7 primary key, newest first. Cursors are opaque base64url
   wrappers around the last ID; malformed cursors are `400 invalid_cursor`. Limits are 1-200
   (default 50).

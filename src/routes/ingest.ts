@@ -5,6 +5,7 @@ import type { Logger } from '../logger.js';
 import type { Metrics } from '../metrics.js';
 import type { Db } from '../prisma.js';
 import { verifySignature } from '../signatures/index.js';
+import { deriveReplayKey } from '../signatures/replay-key.js';
 import { persistEvent } from '../store/events.js';
 import { randomUUID } from 'node:crypto';
 
@@ -85,6 +86,13 @@ export function ingestRouter(deps: IngestDeps): Router {
     let generatedId = false;
     const provided =
       source.deliveryIdHeader !== undefined ? req.get(source.deliveryIdHeader)?.trim() : undefined;
+    if (source.deliveryIdHeader !== undefined && (provided === undefined || provided === '')) {
+      throw new AppError(
+        400,
+        'missing_delivery_id',
+        `Missing required header ${source.deliveryIdHeader}`,
+      );
+    }
     if (provided === undefined || provided === '') {
       deliveryId = `gen_${randomUUID()}`;
       generatedId = true;
@@ -98,6 +106,7 @@ export function ingestRouter(deps: IngestDeps): Router {
       sourceId: source.id,
       deliveryId,
       generatedId,
+      replayKey: source.dedupeIdenticalPayloads ? deriveReplayKey(body, result.timestamp) : null,
       headers: pickHeaders(req, source),
       contentType: req.get('content-type') ?? null,
       body,

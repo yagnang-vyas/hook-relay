@@ -30,10 +30,14 @@ model Event {
   bodySize    Int      @map("body_size")
   bodyPurged  Boolean  @default(false) @map("body_purged")
   receivedAt  DateTime @default(now()) @map("received_at") @db.Timestamptz(3)
+  /// Hex SHA-256 of the signed material (body, or timestamp and body); cleared when the body is
+  /// purged. Null for sources that opt out of identical-payload deduplication.
+  replayKey   String?  @map("replay_key")
 
   deliveries Delivery[]
 
   @@unique([sourceId, deliveryId])
+  @@unique([sourceId, replayKey])
   @@index([receivedAt])
   @@map("events")
 }

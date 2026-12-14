@@ -91,43 +91,47 @@ duplicate ID or any unknown key stops the service with a message that lists ever
 
 ### Environment variables
 
-| Variable                  | Default                 | Meaning                                                                |
-| ------------------------- | ----------------------- | ---------------------------------------------------------------------- |
-| `DATABASE_URL`            | required                | PostgreSQL connection string.                                          |
-| `DATABASE_SCHEMA`         | connection default      | Schema holding HookRelay's tables (lower-case identifier).             |
-| `ADMIN_API_KEY`           | required, 16+ chars     | Bearer token for `/api/*`.                                             |
-| `RELAY_SIGNING_SECRET`    | required, 16+ chars     | Key for the `X-HookRelay-Signature` sent to targets.                   |
-| `<source secretEnv>`      | required per source     | Webhook secret(s) for each source. Comma-separated list for rotation.  |
-| `CONFIG_PATH`             | `hookrelay.config.json` | Path to the config file.                                               |
-| `MIGRATIONS_DIR`          | `prisma/migrations`     | Where `/readyz` and the migration runner find migrations.              |
-| `PORT` / `HOST`           | `3000` / `0.0.0.0`      | Listen address.                                                        |
-| `LOG_LEVEL`               | `info`                  | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`.        |
-| `WORKER_ENABLED`          | `true`                  | Run a delivery worker inside the server process.                       |
-| `WORKER_BATCH_SIZE`       | `10`                    | Deliveries claimed per poll (also the concurrency of one worker).      |
-| `WORKER_POLL_INTERVAL_MS` | `1000`                  | Idle wait between polls.                                               |
-| `LEASE_SECONDS`           | `60`                    | How long a claimed delivery may stay in flight before it is recovered. |
-| `SHUTDOWN_GRACE_MS`       | `15000`                 | How long shutdown waits for in-flight requests.                        |
+| Variable                    | Default                 | Meaning                                                                                          |
+| --------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------ |
+| `DATABASE_URL`              | required                | PostgreSQL connection string.                                                                    |
+| `DATABASE_SCHEMA`           | connection default      | Schema holding HookRelay's tables (lower-case identifier).                                       |
+| `ADMIN_API_KEY`             | required, 16+ chars     | Bearer token for `/api/*`.                                                                       |
+| `RELAY_SIGNING_SECRET`      | required, 16+ chars     | Key for the `X-HookRelay-Signature` sent to targets.                                             |
+| `<source secretEnv>`        | required per source     | Webhook secret(s) for each source. Comma-separated list for rotation.                            |
+| `CONFIG_PATH`               | `hookrelay.config.json` | Path to the config file.                                                                         |
+| `MIGRATIONS_DIR`            | `prisma/migrations`     | Where `/readyz` and the migration runner find migrations.                                        |
+| `PORT` / `HOST`             | `3000` / `0.0.0.0`      | Listen address.                                                                                  |
+| `TRUST_PROXY`               | `false`                 | `false`, or the number `0`-`10` of trusted proxy hops, for Express `trust proxy` (see Security). |
+| `ADMIN_AUTH_MAX_FAILURES`   | `10`                    | Failed `/api` authentications per client address per window (1-1000).                            |
+| `ADMIN_AUTH_WINDOW_SECONDS` | `60`                    | Length of that window in seconds (1-86400).                                                      |
+| `LOG_LEVEL`                 | `info`                  | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`.                                  |
+| `WORKER_ENABLED`            | `true`                  | Run a delivery worker inside the server process.                                                 |
+| `WORKER_BATCH_SIZE`         | `10`                    | Deliveries claimed per poll (also the concurrency of one worker).                                |
+| `WORKER_POLL_INTERVAL_MS`   | `1000`                  | Idle wait between polls.                                                                         |
+| `LEASE_SECONDS`             | `60`                    | How long a claimed delivery may stay in flight before it is recovered.                           |
+| `SHUTDOWN_GRACE_MS`         | `15000`                 | How long shutdown waits for in-flight requests.                                                  |
 
 ### `hookrelay.config.json`
 
 See [`hookrelay.config.example.json`](hookrelay.config.example.json) and
 [`examples/demo.config.json`](examples/demo.config.json).
 
-| Key                                  | Default            | Meaning                                                                               |
-| ------------------------------------ | ------------------ | ------------------------------------------------------------------------------------- |
-| `sources[].id`                       |                    | Used in the URL: `POST /hooks/<id>`.                                                  |
-| `sources[].secretEnv`                |                    | Name of the environment variable holding the secret (comma-separated for rotation).   |
-| `sources[].scheme`                   |                    | Signature scheme, below.                                                              |
-| `sources[].deliveryIdHeader`         | none               | Header carrying the provider's unique delivery ID, used for duplicate detection.      |
-| `sources[].targets[]`                |                    | IDs of the targets that receive this source's events.                                 |
-| `targets[].id` / `url`               |                    | Target identity and endpoint. Targets come from this file only, never from a request. |
-| `targets[].timeoutMs`                | `10000`            | Per-request timeout (100 to 30000). Must be at least 5s shorter than `LEASE_SECONDS`. |
-| `targets[].maxAttempts`              | `8`                | Attempts before a delivery is dead-lettered.                                          |
-| `targets[].backoff.baseMs` / `maxMs` | `2000` / `3600000` | Exponential backoff with full jitter, capped at `maxMs`.                              |
-| `network.allowPrivateTargets`        | `[]`               | Hostnames exempt from the SSRF guard (for example `orders` in a private network).     |
-| `network.allowHttp`                  | `false`            | Permit `http:` targets. Otherwise only `https:`.                                      |
-| `maxBodyBytes`                       | `1048576`          | Larger requests get `413`.                                                            |
-| `retentionDays`                      | `14`               | Age after which stored bodies are deleted (metadata is kept).                         |
+| Key                                  | Default            | Meaning                                                                                                          |
+| ------------------------------------ | ------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `sources[].id`                       |                    | Used in the URL: `POST /hooks/<id>`.                                                                             |
+| `sources[].secretEnv`                |                    | Name of the environment variable holding the secret (comma-separated for rotation).                              |
+| `sources[].scheme`                   |                    | Signature scheme, below.                                                                                         |
+| `sources[].deliveryIdHeader`         | none               | Header carrying the provider's unique delivery ID, used for duplicate detection. Requests without it get `400`.  |
+| `sources[].dedupeIdenticalPayloads`  | `true`             | Deduplicate repeats of the same signed payload (replay key). `false` accepts identical bodies but allows replay. |
+| `sources[].targets[]`                |                    | IDs of the targets that receive this source's events.                                                            |
+| `targets[].id` / `url`               |                    | Target identity and endpoint. Targets come from this file only, never from a request.                            |
+| `targets[].timeoutMs`                | `10000`            | Per-request timeout (100 to 30000). Must be at least 5s shorter than `LEASE_SECONDS`.                            |
+| `targets[].maxAttempts`              | `8`                | Attempts before a delivery is dead-lettered.                                                                     |
+| `targets[].backoff.baseMs` / `maxMs` | `2000` / `3600000` | Exponential backoff with full jitter, capped at `maxMs`.                                                         |
+| `network.allowPrivateTargets`        | `[]`               | Hostnames exempt from the SSRF guard (for example `orders` in a private network).                                |
+| `network.allowHttp`                  | `false`            | Permit `http:` targets. Otherwise only `https:`.                                                                 |
+| `maxBodyBytes`                       | `1048576`          | Larger requests get `413`.                                                                                       |
+| `retentionDays`                      | `14`               | Age after which stored bodies are deleted (metadata is kept).                                                    |
 
 Signature schemes:
 
@@ -170,8 +174,9 @@ Outcomes:
 | 408, 429, 5xx, redirects, timeouts, network errors | retried with backoff, `dead` after `maxAttempts`    |
 
 Redirects are never followed. Events with duplicate `(source, delivery ID)` are acknowledged without
-being stored again. If a provider sends no delivery ID, HookRelay generates one and marks the event
-`generatedId: true`; those cannot be deduplicated. Ordering between events is not guaranteed.
+being stored again, and so are repeats of the same signed payload (see Replay protection). A source
+with `deliveryIdHeader` rejects requests that lack it. A source without one gets a generated ID,
+marked `generatedId: true`; the replay key still protects it. Ordering between events is not guaranteed.
 
 ## Security model
 
@@ -189,7 +194,42 @@ being stored again. If a provider sends no delivery ID, HookRelay generates one 
   `allowPrivateTargets` are exempt, so list only hosts you control.
 - **Admin API** requires `Authorization: Bearer <ADMIN_API_KEY>`, compared in constant time. There is
   no per-user auth or TLS in the service itself: expose the admin API only on a trusted network or
-  behind a reverse proxy.
+  behind a reverse proxy. `HOST` defaults to `0.0.0.0`, so inside a container or on a shared host
+  publish the port only to that network, or set `HOST` to a private address.
+- **Admin brute-force limit.** Failed `/api` authentications are counted per client address
+  (`ADMIN_AUTH_MAX_FAILURES` per `ADMIN_AUTH_WINDOW_SECONDS`, default 10 per 60 seconds). After that
+  the address gets `429` with `Retry-After` until its window ends, even if it then sends the correct
+  key. A successful login clears the count and the `401` never reveals how close a key was. The
+  counters are in memory (bounded, expired entries are dropped), per process and reset on restart,
+  so with several replicas the effective limit is multiplied. IPv6 clients are counted per /64
+  network. The client address is the socket peer unless you set `TRUST_PROXY`: behind a reverse
+  proxy, set it to the number of proxy hops in front of the service (for example `1`) so the real
+  client address is read from `X-Forwarded-For`. Without it every client shares the proxy's
+  address, so anyone can trigger the lockout for one window; this is an accepted limitation and the
+  reason to set `TRUST_PROXY` correctly. The value is a hop count and must equal the number of
+  trusted proxies in front of the service: too low reads a proxy's address, too high lets clients
+  spoof their address through `X-Forwarded-For` and evade the limit. There is no `true` option.
+  When the table is full, expired entries are dropped first, then the oldest unblocked ones; blocked
+  addresses are never evicted, and if every tracked address is blocked new ones are not tracked
+  (they still get a normal `401`). Also rate-limit at the proxy and keep the admin API off the public
+  internet. Use a long random `ADMIN_API_KEY` (for example `openssl rand -hex 32`); the 16
+  character minimum is a floor.
+- **Replay protection.** A signature covers the body (and, for timestamped schemes, the timestamp)
+  but not the delivery-ID header, so that header can be changed or dropped on a captured request.
+  Every accepted event therefore stores a replay key: the SHA-256 of the raw body for
+  `hmac-sha256`, or of `<timestamp>.<raw body>` for `timestamped-hmac-sha256` (the verified
+  timestamp). `(source, replay key)` is unique, so the same signed request sent again, with any
+  delivery ID or none, is answered `200 {"status":"duplicate"}` and stores nothing. A source with
+  `deliveryIdHeader` also rejects requests without that header (`400 missing_delivery_id`).
+  Startup fails if `retentionDays` in seconds is less than twice a timestamped source's
+  `toleranceSeconds`, because a future-dated signature stays valid for about twice the tolerance.
+  The window equals the retention period for plain schemes: when retention purges a body it clears
+  the key, and the same payload is accepted again. For timestamped schemes a replay is also
+  refused by the signed tolerance, so the effective window is that tolerance. Senders that
+  legitimately repeat identical bodies (heartbeats, "ping") need `dedupeIdenticalPayloads: false`
+  on their source; the key is then not stored and a captured request can be replayed during
+  retention, so prefer a timestamped scheme or accept that risk deliberately.
+- **Webhook secrets** must be at least 16 characters; shorter ones stop startup.
 - **Stored data.** Bodies are stored as received and deleted after `retentionDays`; headers are an
   allow-list and never include signatures or credentials. Database access control and encryption at
   rest are up to you.
@@ -265,7 +305,8 @@ headers, so the proxy keeps a single origin). The admin key is never baked into 
   rejected.
 - A worker finishes its whole batch before claiming more, so one slow target can delay other
   deliveries in the same batch by up to its timeout; lower `timeoutMs` or run more workers.
-- No rate limiting or brute-force protection on `/hooks/*` or `/api/*`; use a reverse proxy.
+- Failed admin authentications are rate limited in memory per process; there is no rate limiting on
+  `/hooks/*`, so use a reverse proxy for that.
 - Targets are fixed in the config file; changing them needs a restart.
 - Forwarding does not copy provider headers (only the content type and `X-HookRelay-*`).
 - The WHATWG "bad ports" list applies to targets (for example 6000 and 6667 cannot be used).

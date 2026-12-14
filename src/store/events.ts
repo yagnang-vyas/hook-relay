@@ -5,6 +5,8 @@ export interface NewEvent {
   sourceId: string;
   deliveryId: string;
   generatedId: boolean;
+  /** Hash of the signed material, or null when the source opts out of payload deduplication. */
+  replayKey: string | null;
   headers: Record<string, string>;
   contentType: string | null;
   body: Buffer;
@@ -19,7 +21,8 @@ function isUniqueViolation(err: unknown): boolean {
 
 /**
  * Stores an event and one pending delivery per target in a single transaction. A repeated
- * (sourceId, deliveryId) pair is reported as a duplicate and leaves nothing behind.
+ * (sourceId, deliveryId) pair or (sourceId, replayKey) pair is reported as a duplicate and leaves
+ * nothing behind.
  */
 export async function persistEvent(db: Db, input: NewEvent): Promise<PersistResult> {
   try {
@@ -29,6 +32,7 @@ export async function persistEvent(db: Db, input: NewEvent): Promise<PersistResu
           sourceId: input.sourceId,
           deliveryId: input.deliveryId,
           generatedId: input.generatedId,
+          replayKey: input.replayKey,
           headers: input.headers,
           contentType: input.contentType,
           body: new Uint8Array(input.body),
@@ -150,7 +154,7 @@ export async function replayEvent(
       sourceId: event.source_id,
       deliveryTargets: existing.map((d) => d.targetId),
     });
-    const targets = requested ?? allowed;
+    const targets = requested !== undefined ? [...new Set(requested)] : allowed;
     const bad = targets.find((t) => !allowed.includes(t));
     if (bad !== undefined) return { status: 'invalid_target', target: bad } as const;
 
