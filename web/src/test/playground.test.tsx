@@ -301,27 +301,56 @@ describe('simulation mode', () => {
   });
 
   describe('duplicate detection', () => {
+    const logItems = () =>
+      within(screen.getByRole('list', { name: 'Duplicate detection log' })).queryAllByRole(
+        'listitem',
+      );
+
     it('acknowledges the same ID as a duplicate without storing another event', async () => {
       openPlayground();
       await tab('Duplicates');
       await userEvent.click(screen.getByRole('button', { name: 'Send' }));
+      await waitFor(() => {
+        expect(logItems()).toHaveLength(1);
+      });
       await userEvent.click(screen.getByRole('button', { name: 'Send same ID again' }));
-      await userEvent.click(screen.getByRole('button', { name: 'Send with a new ID' }));
-      const log = screen.getByRole('list', { name: 'Duplicate detection log' });
-      const items = within(log).getAllByRole('listitem');
+      await waitFor(() => {
+        expect(logItems()).toHaveLength(2);
+      });
+      await userEvent.click(screen.getByRole('button', { name: 'New ID and new payload' }));
+      await waitFor(() => {
+        expect(logItems()).toHaveLength(3);
+      });
+      const items = logItems();
       expect(items[0]).toHaveTextContent('202 accepted');
       expect(items[1]).toHaveTextContent('200 duplicate');
       expect(items[2]).toHaveTextContent('202 accepted');
       expect(screen.getByText('3 requests · 2 stored')).toBeInTheDocument();
     });
 
-    it('explains generated IDs and clears simulated events', async () => {
+    it('treats a new delivery ID on the same signed payload as a duplicate', async () => {
+      openPlayground();
+      await tab('Duplicates');
+      await userEvent.click(screen.getByRole('button', { name: 'Send' }));
+      await waitFor(() => {
+        expect(logItems()).toHaveLength(1);
+      });
+      await userEvent.click(screen.getByRole('button', { name: 'Send with a new ID' }));
+      await waitFor(() => {
+        expect(logItems()).toHaveLength(2);
+      });
+      expect(logItems()[1]).toHaveTextContent('200 duplicate');
+      expect(screen.getByText('2 requests · 1 stored')).toBeInTheDocument();
+    });
+
+    it('rejects a missing delivery ID and clears simulated events', async () => {
       openPlayground();
       await tab('Duplicates');
       await userEvent.click(screen.getByRole('button', { name: 'Send without an ID' }));
-      expect(screen.getByRole('list', { name: 'Duplicate detection log' })).toHaveTextContent(
-        'cannot be deduplicated',
-      );
+      await waitFor(() => {
+        expect(logItems()).toHaveLength(1);
+      });
+      expect(logItems()[0]).toHaveTextContent('400 missing_delivery_id');
       await userEvent.click(screen.getByRole('button', { name: 'Clear simulated events' }));
       expect(screen.getByText('0 requests · 0 stored')).toBeInTheDocument();
     });

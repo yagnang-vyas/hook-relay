@@ -1,6 +1,6 @@
 // Local, in-memory stand-in for HookRelay's events table, used to demonstrate deduplication.
-// It replaces nothing: the real service deduplicates with a unique (source, delivery ID)
-// constraint in PostgreSQL inside the persistence transaction.
+// It replaces nothing: the real service deduplicates with unique (source, delivery ID) and
+// (source, replay key) constraints in PostgreSQL inside the persistence transaction.
 
 import { newDelivery, type SimDelivery, type TimelineStep } from './engine';
 
@@ -9,6 +9,8 @@ export interface SimEvent {
   sourceId: string;
   deliveryId: string;
   generatedId: boolean;
+  /** Hash of the signed material; null when the source does not deduplicate identical payloads. */
+  replayKey: string | null;
   payload: string;
   headers: Record<string, string>;
   receivedAtMs: number;
@@ -30,7 +32,8 @@ export type IngestOutcome =
 const DELIVERY_ID = /^[\x21-\x7e]{1,255}$/;
 
 export type SimIngestResult =
-  { ok: true; registry: Registry; outcome: IngestOutcome } | { ok: false; error: string };
+  | { ok: true; registry: Registry; outcome: IngestOutcome }
+  | { ok: false; error: string; code: 'missing_delivery_id' | 'invalid_delivery_id' };
 
 /** Mirrors the ingest rules after signature verification. */
 export function ingestEvent(
@@ -38,6 +41,10 @@ export function ingestEvent(
   input: {
     sourceId: string;
     deliveryId: string | undefined;
+    /** Name of the source's configured delivery ID header; when set, the ID is required. */
+    deliveryIdHeader?: string | undefined;
+    /** Hash of the signed material, or null/undefined when identical payloads are not deduplicated. */
+    replayKey?: string | null | undefined;
     payload: string;
     headers: Record<string, string>;
     targets: readonly string[];
@@ -48,16 +55,30 @@ export function ingestEvent(
   const trimmed = input.deliveryId?.trim();
   let deliveryId: string;
   let generatedId = false;
+  if ((trimmed === undefined || trimmed === '') && input.deliveryIdHeader !== undefined) {
+    return {
+      ok: false,
+      error: `Missing required header ${input.deliveryIdHeader}`,
+      code: 'missing_delivery_id',
+    };
+  }
   if (trimmed === undefined || trimmed === '') {
     deliveryId = `gen_sim-${String(seq).padStart(4, '0')}`;
     generatedId = true;
   } else if (DELIVERY_ID.test(trimmed)) {
     deliveryId = trimmed;
   } else {
-    return { ok: false, error: 'Delivery ID header is not acceptable' };
+    return {
+      ok: false,
+      error: 'Delivery ID header is not acceptable',
+      code: 'invalid_delivery_id',
+    };
   }
+  const replayKey = input.replayKey ?? null;
   const existing = registry.events.find(
-    (e) => e.sourceId === input.sourceId && e.deliveryId === deliveryId,
+    (e) =>
+      e.sourceId === input.sourceId &&
+      (e.deliveryId === deliveryId || (replayKey !== null && e.replayKey === replayKey)),
   );
   if (existing !== undefined) {
     return { ok: true, registry, outcome: { status: 'duplicate', existingEventId: existing.id } };
@@ -68,6 +89,7 @@ export function ingestEvent(
     sourceId: input.sourceId,
     deliveryId,
     generatedId,
+    replayKey,
     payload: input.payload,
     headers: input.headers,
     receivedAtMs: nowMs,
@@ -79,7 +101,8 @@ export function ingestEvent(
         atMs: nowMs,
         kind: 'accepted',
         title: 'Event accepted (simulated 202)',
-        detail: 'Signature verified and delivery ID was new.',
+        detail:
+          'Signature verified; neither the delivery ID nor the signed payload was seen before.',
         tone: 'success',
       },
       {

@@ -2,7 +2,11 @@ import { useState } from 'react';
 import { Badge, Button, Card, Field, Input, Notice, Select } from '../components/ui';
 import { ingestEvent, type Registry } from './registry';
 import { DEMO_SOURCES } from './samples';
+import { replayKey } from './signature';
 import { SimBanner } from './ui';
+
+/** The one captured signed request the lab replays; its signed timestamp never changes. */
+const LAB_SIGNED_AT = 1_800_000_000;
 
 interface LogRow {
   n: number;
@@ -25,17 +29,24 @@ export function DuplicateLab({
 }) {
   const [sourceId, setSourceId] = useState<string>('github');
   const [deliveryId, setDeliveryId] = useState('dlv-demo-0001');
+  const [payloadSeq, setPayloadSeq] = useState(0);
   const [log, setLog] = useState<LogRow[]>([]);
 
-  const send = (id: string | undefined, src = sourceId): void => {
+  const send = async (id: string | undefined, src = sourceId, seq = payloadSeq): Promise<void> => {
     const source = DEMO_SOURCES.find((s) => s.id === src);
     if (source === undefined) return;
+    const payload = seq === 0 ? '{"demo":true}' : `{"demo":true,"n":${seq}}`;
+    const key = source.dedupeIdenticalPayloads
+      ? await replayKey(payload, source.scheme === 'timestamped' ? LAB_SIGNED_AT : undefined)
+      : null;
     const out = ingestEvent(
       registry,
       {
         sourceId: src,
         deliveryId: id,
-        payload: '{"demo":true}',
+        deliveryIdHeader: source.deliveryIdHeader,
+        replayKey: key,
+        payload,
         headers: {},
         targets: source.targets,
       },
@@ -49,7 +60,7 @@ export function DuplicateLab({
           n: l.length + 1,
           sourceId: src,
           deliveryId: id ?? '(none)',
-          result: `400 ${out.error}`,
+          result: `400 ${out.code} · ${out.error}`,
           tone: 'danger',
         },
       ]);
@@ -64,14 +75,14 @@ export function DuplicateLab({
             n: l.length + 1,
             sourceId: src,
             deliveryId: id ?? '(none)',
-            result: `200 duplicate · nothing stored (matches ${o.existingEventId})`,
+            result: `200 duplicate · nothing stored (matches ${o.existingEventId} by delivery ID or signed payload)`,
             tone: 'warn',
           }
         : {
             n: l.length + 1,
             sourceId: src,
             deliveryId: o.deliveryId,
-            result: `202 accepted · ${o.eventId}${o.generatedId ? ' · ID was generated, cannot be deduplicated' : ''}`,
+            result: `202 accepted · ${o.eventId}${o.generatedId ? ' · ID was generated' : ''}`,
             tone: 'success',
           },
     ]);
@@ -85,8 +96,10 @@ export function DuplicateLab({
   return (
     <div className="space-y-4">
       <SimBanner>
-        Local simulated event registry. Production deduplication is a unique (source, delivery ID)
-        constraint inside the PostgreSQL transaction, not this list.
+        Local simulated event registry. Production deduplication is a pair of unique constraints,
+        (source, delivery ID) and (source, replay key), inside the PostgreSQL transaction, not this
+        list. Every send replays the same signed payload, so a changed delivery ID is still a
+        duplicate, and a missing one is rejected.
       </SimBanner>
       <div className="grid gap-4 lg:grid-cols-[22rem_1fr]">
         <Card title="Send a delivery">
@@ -124,14 +137,14 @@ export function DuplicateLab({
               <Button
                 variant="primary"
                 onClick={() => {
-                  send(deliveryId);
+                  void send(deliveryId);
                 }}
               >
                 Send
               </Button>
               <Button
                 onClick={() => {
-                  send(deliveryId);
+                  void send(deliveryId);
                 }}
               >
                 Send same ID again
@@ -140,14 +153,24 @@ export function DuplicateLab({
                 onClick={() => {
                   const n = nextId();
                   setDeliveryId(n);
-                  send(n);
+                  void send(n);
                 }}
               >
                 Send with a new ID
               </Button>
               <Button
                 onClick={() => {
-                  send(undefined);
+                  const n = nextId();
+                  setDeliveryId(n);
+                  void send(n, sourceId, payloadSeq + 1);
+                  setPayloadSeq(payloadSeq + 1);
+                }}
+              >
+                New ID and new payload
+              </Button>
+              <Button
+                onClick={() => {
+                  void send(undefined);
                 }}
               >
                 Send without an ID
@@ -155,7 +178,7 @@ export function DuplicateLab({
               <Button
                 onClick={() => {
                   const other = sourceId === 'github' ? 'payments' : 'github';
-                  send(deliveryId, other);
+                  void send(deliveryId, other);
                 }}
               >
                 Same ID, other source
@@ -167,6 +190,7 @@ export function DuplicateLab({
                 setLog([]);
                 onRegistry({ events: [], seq: 0 });
                 setDeliveryId('dlv-demo-0001');
+                setPayloadSeq(0);
               }}
             >
               Clear simulated events
@@ -199,13 +223,16 @@ export function DuplicateLab({
             )}
           </Card>
           <Notice>
-            A repeated (source, delivery ID) pair is acknowledged with{' '}
-            <span className="font-mono">200 duplicate</span> and creates nothing, so providers that
-            retry do not cause double processing. The same ID under another source is a different
-            event. If a source has no delivery ID header configured, or a request omits it,
-            HookRelay generates an ID and flags the event{' '}
-            <span className="font-mono">generatedId</span>; those events cannot be deduplicated this
-            way, so each request is stored separately.
+            A repeated (source, delivery ID) pair, or a repeat of the same signed payload under any
+            delivery ID, is acknowledged with <span className="font-mono">200 duplicate</span> and
+            creates nothing, so retries and replays do not cause double processing. The delivery ID
+            header is not signed, so changing it does not help a replay. The same ID under another
+            source is a different event. A source that configures a delivery ID header rejects
+            requests without it (<span className="font-mono">400 missing_delivery_id</span>); a
+            source without one gets a generated ID flagged{' '}
+            <span className="font-mono">generatedId</span>. Sources that repeat identical bodies on
+            purpose can set <span className="font-mono">dedupeIdenticalPayloads: false</span>, at
+            the cost of allowing replays until retention purges the body.
           </Notice>
         </div>
       </div>

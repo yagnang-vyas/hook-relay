@@ -7,7 +7,8 @@ export type SignatureScheme = 'sha256=hex' | 'hex' | 'base64' | 'timestamped';
 export type FailureReason =
   'missing_header' | 'malformed_header' | 'signature_mismatch' | 'timestamp_out_of_tolerance';
 
-export type VerifyResult = { valid: true } | { valid: false; reason: FailureReason };
+export type VerifyResult =
+  { valid: true; timestamp?: number } | { valid: false; reason: FailureReason };
 
 const MAX_HEADER_LENGTH = 2048;
 const MAX_SIGNATURE_ENTRIES = 16;
@@ -33,6 +34,15 @@ export async function hmacSha256(
     ['sign'],
   );
   return new Uint8Array(await crypto.subtle.sign('HMAC', key, data));
+}
+
+/**
+ * Replay key of an accepted request: SHA-256 of the signed material, which is the body for plain
+ * schemes and `<timestamp>.<body>` for timestamped ones (mirrors src/signatures/replay-key.ts).
+ */
+export async function replayKey(body: string, signedTimestamp?: number): Promise<string> {
+  const prefix = signedTimestamp === undefined ? '' : `${signedTimestamp}.`;
+  return toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(`${prefix}${body}`))));
 }
 
 export function toHex(bytes: Uint8Array): string {
@@ -155,7 +165,7 @@ export async function verifySignature(
     if (Math.abs(now - parsed.timestamp) > (opts.toleranceSeconds ?? 300)) {
       return { valid: false, reason: 'timestamp_out_of_tolerance' };
     }
-    return { valid: true };
+    return { valid: true, timestamp: parsed.timestamp };
   }
 
   const provided = decodeSimple(scheme, header);

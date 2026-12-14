@@ -14,6 +14,8 @@ export interface DemoSource {
   targets: string[];
   secret: string;
   toleranceSeconds: number;
+  /** Deduplicate repeats of the same signed payload (the replay key). */
+  dedupeIdenticalPayloads: boolean;
 }
 
 /** Mirrors hookrelay.config.example.json. */
@@ -26,6 +28,7 @@ export const DEMO_SOURCES: DemoSource[] = [
     targets: ['orders-service'],
     secret: DEMO_SECRETS.github,
     toleranceSeconds: 0,
+    dedupeIdenticalPayloads: true,
   },
   {
     id: 'payments',
@@ -35,6 +38,7 @@ export const DEMO_SOURCES: DemoSource[] = [
     targets: ['billing-service'],
     secret: DEMO_SECRETS.payments,
     toleranceSeconds: 300,
+    dedupeIdenticalPayloads: true,
   },
 ];
 

@@ -31,10 +31,10 @@ describe('duplicate detection registry', () => {
     expect(r.events).toHaveLength(3);
   });
 
-  it('generates IDs when none is given and stores every such request', () => {
+  it('generates IDs for a source without a delivery ID header', () => {
     let r = emptyRegistry();
-    for (let i = 0; i < 2; i++) {
-      const out = ingestEvent(r, { ...base, deliveryId: undefined }, 0);
+    for (const key of ['k1', 'k2']) {
+      const out = ingestEvent(r, { ...base, deliveryId: undefined, replayKey: key }, 0);
       if (!out.ok) throw new Error('unexpected');
       expect(out.outcome).toMatchObject({ status: 'accepted', generatedId: true });
       r = out.registry;
@@ -43,10 +43,41 @@ describe('duplicate detection registry', () => {
     expect(r.events[0]!.deliveryId).toMatch(/^gen_/);
   });
 
+  it('rejects a missing delivery ID when the source configures the header', () => {
+    expect(
+      ingestEvent(emptyRegistry(), { ...base, deliveryId: ' ', deliveryIdHeader: 'X-Id' }, 0),
+    ).toEqual({
+      ok: false,
+      error: 'Missing required header X-Id',
+      code: 'missing_delivery_id',
+    });
+  });
+
+  it('deduplicates a repeated replay key under a different or generated delivery ID', () => {
+    const first = ingestEvent(emptyRegistry(), { ...base, deliveryId: 'a', replayKey: 'k' }, 0);
+    if (!first.ok) throw new Error('unexpected');
+    for (const id of ['b', undefined]) {
+      const again = ingestEvent(first.registry, { ...base, deliveryId: id, replayKey: 'k' }, 1);
+      if (!again.ok) throw new Error('unexpected');
+      expect(again.outcome.status).toBe('duplicate');
+    }
+  });
+
+  it('stores identical payloads separately when no replay key is kept', () => {
+    let r = emptyRegistry();
+    for (const id of ['a', 'b']) {
+      const out = ingestEvent(r, { ...base, deliveryId: id, replayKey: null }, 0);
+      if (!out.ok || out.outcome.status !== 'accepted') throw new Error('unexpected');
+      r = out.registry;
+    }
+    expect(r.events).toHaveLength(2);
+  });
+
   it('rejects unacceptable delivery IDs', () => {
     expect(ingestEvent(emptyRegistry(), { ...base, deliveryId: 'has space' }, 0)).toEqual({
       ok: false,
       error: 'Delivery ID header is not acceptable',
+      code: 'invalid_delivery_id',
     });
   });
 });
@@ -98,6 +129,51 @@ describe('simulated ingest endpoint', () => {
     expect(JSON.stringify(r.body)).not.toContain('mismatch');
     expect(r.serverNote).toContain('signature_mismatch');
     expect(r.registry.events).toHaveLength(0);
+  });
+
+  it('rejects a replay with the delivery ID header dropped or altered', async () => {
+    const a = await simulateIngest(await req({ header: await valid() }), emptyRegistry(), 0);
+    const altered = await simulateIngest(
+      await req({ header: await valid(), id: 'other-id' }),
+      a.registry,
+      0,
+    );
+    expect(altered).toMatchObject({ status: 200, body: { status: 'duplicate' } });
+    const dropped = await simulateIngest(
+      {
+        ...(await req({ header: await valid() })),
+        headers: { [source.signatureHeader]: await valid() },
+      },
+      a.registry,
+      0,
+    );
+    expect(dropped).toMatchObject({
+      status: 400,
+      body: { error: { code: 'missing_delivery_id' } },
+    });
+    expect(dropped.registry.events).toHaveLength(1);
+  });
+
+  it('keys timestamped sources on the signed timestamp', async () => {
+    const pay = DEMO_SOURCES.find((s) => s.id === 'payments')!;
+    const send = async (t: number, registry = emptyRegistry()) => {
+      const header = await signPayload(pay.scheme, DEMO_SECRETS.payments, body, {
+        timestampSeconds: t,
+      });
+      return simulateIngest(
+        {
+          sourceId: 'payments',
+          headers: { [pay.signatureHeader]: header, [pay.deliveryIdHeader]: `id-${t}` },
+          body,
+        },
+        registry,
+        t * 1000,
+      );
+    };
+    const first = await send(1_800_000_000);
+    expect(first.status).toBe(202);
+    expect((await send(1_800_000_000, first.registry)).status).toBe(200);
+    expect((await send(1_800_000_001, first.registry)).status).toBe(202);
   });
 
   it('answers 401 for a missing header, 404 for unknown sources, 400 for bad IDs', async () => {

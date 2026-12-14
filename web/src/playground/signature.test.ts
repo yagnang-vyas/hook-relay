@@ -32,7 +32,7 @@ describe.each(['sha256=hex', 'hex', 'base64', 'timestamped'] as SignatureScheme[
       signPayload(scheme, secret, body, { timestampSeconds: ts });
 
     it('accepts a valid signature', async () => {
-      expect(await verifySignature(scheme, await sign(), SECRET, BODY, opts)).toEqual({
+      expect(await verifySignature(scheme, await sign(), SECRET, BODY, opts)).toMatchObject({
         valid: true,
       });
     });
@@ -129,9 +129,9 @@ describe('timestamped scheme', () => {
     const good = await signPayload('timestamped', SECRET, BODY, { timestampSeconds: NOW });
     const v1 = good.split('v1=')[1]!;
     const header = `t=${NOW},v1=${'0'.repeat(64)},v0=ignored,v1=${v1}`;
-    expect(await verifySignature('timestamped', header, SECRET, BODY, { nowSeconds: NOW })).toEqual(
-      { valid: true },
-    );
+    expect(
+      await verifySignature('timestamped', header, SECRET, BODY, { nowSeconds: NOW }),
+    ).toMatchObject({ valid: true });
   });
 });
 

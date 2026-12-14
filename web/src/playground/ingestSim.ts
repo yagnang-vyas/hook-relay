@@ -1,10 +1,10 @@
 // Simulated POST /hooks/{sourceId}. Same decision order as src/routes/ingest.ts: source lookup,
-// body limit, signature over the raw body, delivery ID, then dedup-and-persist. Never touches the
+// body limit, signature over the raw body, delivery ID, replay key, then dedup-and-persist. Never touches the
 // network; the "server" is the local registry.
 
 import { ingestEvent, type Registry } from './registry';
 import { DEMO_SOURCES } from './samples';
-import { verifySignature, type FailureReason } from './signature';
+import { replayKey, verifySignature, type FailureReason } from './signature';
 
 export const SIM_MAX_BODY_BYTES = 1_048_576;
 
@@ -72,11 +72,14 @@ export async function simulateIngest(
     );
   }
 
+  const key = source.dedupeIdenticalPayloads ? await replayKey(req.body, verdict.timestamp) : null;
   const outcome = ingestEvent(
     registry,
     {
       sourceId: source.id,
       deliveryId: lookup(req.headers, source.deliveryIdHeader),
+      deliveryIdHeader: source.deliveryIdHeader,
+      replayKey: key,
       payload: req.body,
       headers: Object.fromEntries(
         Object.entries(req.headers).filter(
@@ -87,12 +90,12 @@ export async function simulateIngest(
     },
     nowMs,
   );
-  if (!outcome.ok) return fail(400, 'invalid_delivery_id', outcome.error);
+  if (!outcome.ok) return fail(400, outcome.code, outcome.error);
   if (outcome.outcome.status === 'duplicate') {
     return {
       status: 200,
       body: { status: 'duplicate' },
-      serverNote: `events_duplicate_total +1; matched existing ${outcome.outcome.existingEventId}; nothing stored`,
+      serverNote: `events_duplicate_total +1; matched existing ${outcome.outcome.existingEventId} by delivery ID or replay key; nothing stored`,
       registry,
       requestId,
     };
