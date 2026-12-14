@@ -258,6 +258,24 @@ curl -s -X POST -H "Authorization: Bearer $ADMIN_API_KEY" -H 'Content-Type: appl
 
 ## Operations
 
+- **Published image.** Release images are published to `ghcr.io/yagnang-vyas/hook-relay` (tags
+  `0.1.0`, `0.1` and `latest`), built with an SBOM and build provenance. The image runs as the
+  non-root `node` user and needs a PostgreSQL database, your config file and the secrets it names:
+
+  ```bash
+  docker run --rm -e DATABASE_URL=postgresql://user:pass@db:5432/hookrelay \
+    ghcr.io/yagnang-vyas/hook-relay:0.1.0 node dist/migrate-cli.js
+
+  docker run -d -p 127.0.0.1:3000:3000 \
+    -e DATABASE_URL=postgresql://user:pass@db:5432/hookrelay \
+    -e ADMIN_API_KEY=... -e RELAY_SIGNING_SECRET=... -e GITHUB_WEBHOOK_SECRET=... \
+    -e CONFIG_PATH=/etc/hookrelay/hookrelay.config.json \
+    -v "$PWD/hookrelay.config.json:/etc/hookrelay/hookrelay.config.json:ro" \
+    ghcr.io/yagnang-vyas/hook-relay:0.1.0
+  ```
+
+  Pin a version tag in production. Run the migration command again after every upgrade.
+
 - **Migrations.** `docker compose` runs a one-shot `migrate` service before the app starts. Outside
   compose run `npm run db:migrate` (development) or `node dist/migrate-cli.js` (built image). The
   runner is compatible with `prisma migrate deploy`; see SPEC.md for why it exists.
